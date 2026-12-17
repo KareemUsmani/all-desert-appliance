@@ -70,13 +70,26 @@ app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 
 // Health Check API
-app.get('/health', (req, res) => {
+app.get('/health', async (req, res) => {
     const dbStates = ['disconnected', 'connected', 'connecting', 'disconnecting'];
+    let database = dbStates[mongoose.connection.readyState] || 'unknown';
+
+    // Serverless instances start without a connection, so connect on demand
+    // to report an accurate status.
+    if (mongoose.connection.readyState !== 1) {
+        try {
+            await connectDB();
+            database = 'connected';
+        } catch (error) {
+            database = 'disconnected';
+        }
+    }
+
     res.status(200).json({
         success: true,
         message: 'Server is healthy',
         status: 'OK',
-        database: dbStates[mongoose.connection.readyState] || 'unknown',
+        database,
         timestamp: new Date()
     });
 });
