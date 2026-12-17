@@ -23,5 +23,8 @@ Thumbs.db
 temp/
 tmp/
 
+# Vercel
+.vercel
+
 # Keep the example env file
 !.env.example
