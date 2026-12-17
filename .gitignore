@@ -22,3 +22,6 @@ Thumbs.db
 # Temporary Files
 temp/
 tmp/
+
+# Keep the example env file
+!.env.example
