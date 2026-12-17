@@ -1,17 +1,16 @@
 require('dotenv').config();
+
 const cors = require('cors');
-
-
-const PORT = process.env.PORT || 8080;
-
-
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const mongoose = require('mongoose');
 const path = require('path');
-const connectDB = require('./config/db');
 
+const connectDB = require('./config/db');
 const routes = require('./routes');
+const UploadedFile = require('./models/uploadedFile');
+
+const PORT = process.env.PORT || 8080;
 
 const app = express();
 
@@ -70,9 +69,6 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 
-// Uploaded product images
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
-
 // Health Check API
 app.get('/health', (req, res) => {
     const dbStates = ['disconnected', 'connected', 'connecting', 'disconnecting'];
@@ -85,8 +81,47 @@ app.get('/health', (req, res) => {
     });
 });
 
+// Connect lazily so serverless cold starts (Vercel) work without a long-lived
+// listener. The connection promise is cached inside config/db.js.
+const ensureDatabase = async (req, res, next) => {
+    try {
+        await connectDB();
+        return next();
+    } catch (error) {
+        console.error('Database unavailable:', error.message);
+
+        return res.status(503).json({
+            success: false,
+            message: 'Database is temporarily unavailable. Please try again.'
+        });
+    }
+};
+
+// Uploaded images stored in MongoDB (Vercel / UPLOAD_STORAGE=db).
+app.get('/uploads/:filename', ensureDatabase, async (req, res, next) => {
+    try {
+        const file = await UploadedFile.findOne({ filename: req.params.filename }).lean();
+
+        if (!file || !file.data) {
+            return next();
+        }
+
+        res.set('Content-Type', file.mimetype || 'application/octet-stream');
+        res.set('Cache-Control', 'public, max-age=31536000, immutable');
+
+        return res.send(
+            Buffer.isBuffer(file.data) ? file.data : Buffer.from(file.data.buffer || file.data)
+        );
+    } catch (error) {
+        return next(error);
+    }
+});
+
+// Uploaded product images kept on disk (local development / Railway).
+app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+
 // Routes
-app.use('/api', routes);
+app.use('/api', ensureDatabase, routes);
 
 // Error handler (including blocked CORS origins)
 app.use((err, req, res, next) => {
@@ -111,11 +146,21 @@ app.use((err, req, res, next) => {
 
 // Server
 const startServer = async () => {
-    await connectDB();
+    try {
+        await connectDB();
+    } catch (error) {
+        console.error('Unable to start the server without a database connection.');
+        process.exit(1);
+    }
 
     app.listen(PORT, '0.0.0.0', () => {
         console.log(`Server running on  http://localhost:${PORT}`);
     });
 };
 
-startServer();
+// On Vercel the exported app is invoked as a function, so no listener is needed.
+if (!process.env.VERCEL) {
+    startServer();
+}
+
+module.exports = app;

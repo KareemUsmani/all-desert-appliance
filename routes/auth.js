@@ -29,7 +29,7 @@ const uploadProfileImage = (req, res, next) => {
 
         let message = 'Profile image upload failed';
         if (error.code === 'LIMIT_FILE_SIZE') {
-            message = 'Image size must be 5MB or less';
+            message = 'Image size must be 4MB or less';
         } else if (/only image files/i.test(error.message || '')) {
             message = 'Only JPG, PNG or WEBP images are allowed';
         } else if (error.message) {

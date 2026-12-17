@@ -7,29 +7,16 @@ const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const nodemailer = require('nodemailer');
-const fs = require('fs');
-const path = require('path');
 
-const uploadsDir = path.join(__dirname, '..', 'uploads');
+const { removeImagePath, removeUploadedFile } = require('../utils/uploadStore');
 
+// Removes the replaced image from MongoDB (Vercel) or local disk (Railway).
 const removeLocalUpload = (imagePath) => {
-    if (!imagePath || typeof imagePath !== 'string' || !imagePath.startsWith('/uploads/')) return;
-    const filename = path.basename(imagePath);
-    if (!filename || filename === '.' || filename === '..') return;
-    fs.unlink(path.join(uploadsDir, filename), (error) => {
-        if (error && error.code !== 'ENOENT') {
-            console.error('Upload cleanup error:', error.message);
-        }
-    });
+    removeImagePath(imagePath);
 };
 
 const removeFailedUpload = (file) => {
-    if (!file?.path) return;
-    fs.unlink(file.path, (error) => {
-        if (error && error.code !== 'ENOENT') {
-            console.error('Failed upload cleanup error:', error.message);
-        }
-    });
+    removeUploadedFile(file);
 };
 
 const normalizeEmail = (email) => String(email || '').trim().toLowerCase();
@@ -173,9 +160,9 @@ const sendEmail = async ({ to, subject, text, html }) => {
     throw new Error('Email service is not configured');
   }
 
-  // SMTP is blocked on Railway Free/Trial/Hobby plans. Set ALLOW_SMTP=true
-  // only after upgrading to a plan that allows outbound SMTP.
-  if (process.env.ALLOW_SMTP !== 'true' && (isRailwayDeployment || process.env.NODE_ENV === 'production')) {
+  // Railway Free/Trial/Hobby blocks outbound SMTP. Other hosts (Vercel) allow
+  // ports 465/587, so SMTP is only skipped on Railway unless explicitly enabled.
+  if (isRailwayDeployment && process.env.ALLOW_SMTP !== 'true') {
     throw new Error('Outbound SMTP is blocked on this hosting plan. Add BREVO_API_KEY or RESEND_API_KEY to the backend environment.');
   }
 
