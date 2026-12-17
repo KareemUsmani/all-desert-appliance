@@ -1,6 +1,10 @@
 require('dotenv').config();
 const cors = require('cors');
 
+
+const PORT = process.env.PORT || 3000;
+
+
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const path = require('path');
@@ -8,7 +12,6 @@ const connectDB = require('./config/db');
 
 const routes = require('./routes');
 
-const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 
 app.use(cors({
@@ -40,6 +43,6 @@ connectDB();
 app.use('/api', routes);
 
 // Server
-app.listen(PORT, () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server running on  http://localhost:${PORT}`);
 });
