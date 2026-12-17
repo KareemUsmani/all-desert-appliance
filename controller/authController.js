@@ -42,20 +42,30 @@ const findUserByEmail = (email) => User.findOne({
 });
 
 
-// Email Transporter
+// Email delivery
+// Railway (Free/Trial/Hobby) blocks outbound SMTP. HTTPS email APIs are
+// supported first: Brevo (BREVO_API_KEY) or Resend (RESEND_API_KEY).
 const EMAIL_HOST = process.env.EMAIL_HOST || 'smtp.gmail.com';
 const EMAIL_PORT = Number(process.env.EMAIL_PORT) || 587;
 const EMAIL_SECURE = process.env.EMAIL_SECURE === 'true';
 const EMAIL_FROM = process.env.EMAIL_FROM || process.env.EMAIL_USER;
+
+const isRailwayDeployment = Boolean(
+  process.env.RAILWAY_ENVIRONMENT ||
+  process.env.RAILWAY_ENVIRONMENT_ID ||
+  process.env.RAILWAY_PUBLIC_DOMAIN ||
+  process.env.RAILWAY_PRIVATE_DOMAIN ||
+  process.env.RAILWAY_SERVICE_ID
+);
 
 const createMailTransport = (port, secure) => nodemailer.createTransport({
   host: EMAIL_HOST,
   port,
   secure,
   family: 4,
-  connectionTimeout: 10000,
-  greetingTimeout: 10000,
-  socketTimeout: 20000,
+  connectionTimeout: 8000,
+  greetingTimeout: 8000,
+  socketTimeout: 15000,
   auth: {
     user: process.env.EMAIL_USER,
     pass: process.env.EMAIL_PASS
@@ -69,31 +79,108 @@ if (!process.env.EMAIL_PORT && EMAIL_PORT === 587) {
   mailTransports.push(createMailTransport(465, true));
 }
 
-const EMAIL_CHANGE_OTP_MINUTES = 10;
-const EMAIL_CHANGE_RESEND_SECONDS = 60;
-const EMAIL_CHANGE_MAX_ATTEMPTS = 5;
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const PUBLIC_USER_EXCLUDE = '-password -resetPasswordOTP -resetPasswordOTPExpiry -emailChangeOTP -emailChangeOTPExpiry -emailChangeOTPAttempts';
+const parseSender = (value) => {
+  const raw = String(value || '').trim();
+  const match = raw.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
+  if (match) {
+    return {
+      name: match[1].replace(/^"|"$/g, '').trim() || 'All Desert Appliance',
+      email: match[2].trim()
+    };
+  }
+  return { name: 'All Desert Appliance', email: raw };
+};
 
-const generateOtp = () => crypto.randomInt(100000, 1000000).toString();
+const textToHtml = (text) => `<p>${escapeHtml(text || '').replace(/\n/g, '<br>')}</p>`;
 
-const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;'
-}[character]));
+const getEmailTimeoutSignal = () =>
+  typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+    ? AbortSignal.timeout(15000)
+    : undefined;
 
-const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+const sendViaBrevo = async ({ to, subject, text, html }) => {
+  const sender = parseSender(EMAIL_FROM);
+
+  if (!sender.email) {
+    throw new Error('EMAIL_FROM (verified sender email) is required for Brevo');
+  }
+
+  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'api-key': process.env.BREVO_API_KEY
+    },
+    body: JSON.stringify({
+      sender,
+      to: [{ email: to }],
+      subject,
+      htmlContent: html || textToHtml(text),
+      textContent: text
+    }),
+    signal: getEmailTimeoutSignal()
+  });
+
+  if (!response.ok) {
+    const details = await response.text().catch(() => '');
+    throw new Error(`Brevo email failed (${response.status}): ${details.slice(0, 300)}`);
+  }
+
+  return response.json().catch(() => ({}));
+};
+
+const sendViaResend = async ({ to, subject, text, html }) => {
+  const sender = parseSender(EMAIL_FROM);
+
+  if (!sender.email) {
+    throw new Error('EMAIL_FROM (verified sender email) is required for Resend');
+  }
+
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${process.env.RESEND_API_KEY}`
+    },
+    body: JSON.stringify({
+      from: sender.name ? `${sender.name} <${sender.email}>` : sender.email,
+      to: [to],
+      subject,
+      html: html || textToHtml(text),
+      text
+    }),
+    signal: getEmailTimeoutSignal()
+  });
+
+  if (!response.ok) {
+    const details = await response.text().catch(() => '');
+    throw new Error(`Resend email failed (${response.status}): ${details.slice(0, 300)}`);
+  }
+
+  return response.json().catch(() => ({}));
+};
 
 const sendEmail = async ({ to, subject, text, html }) => {
+  if (process.env.BREVO_API_KEY) {
+    return sendViaBrevo({ to, subject, text, html });
+  }
+
+  if (process.env.RESEND_API_KEY) {
+    return sendViaResend({ to, subject, text, html });
+  }
+
   if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
     throw new Error('Email service is not configured');
   }
 
+  // SMTP is blocked on Railway Free/Trial/Hobby plans. Set ALLOW_SMTP=true
+  // only after upgrading to a plan that allows outbound SMTP.
+  if (process.env.ALLOW_SMTP !== 'true' && (isRailwayDeployment || process.env.NODE_ENV === 'production')) {
+    throw new Error('Outbound SMTP is blocked on this hosting plan. Add BREVO_API_KEY or RESEND_API_KEY to the backend environment.');
+  }
+
   let lastError = null;
-  const maxAttempts = Math.max(4, mailTransports.length * 2);
+  const maxAttempts = Math.max(2, mailTransports.length);
 
   // SMTP connections can fail transiently, so retry across available ports.
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -118,6 +205,24 @@ const sendEmail = async ({ to, subject, text, html }) => {
 
   throw lastError;
 };
+
+const EMAIL_CHANGE_OTP_MINUTES = 10;
+const EMAIL_CHANGE_RESEND_SECONDS = 60;
+const EMAIL_CHANGE_MAX_ATTEMPTS = 5;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PUBLIC_USER_EXCLUDE = '-password -resetPasswordOTP -resetPasswordOTPExpiry -emailChangeOTP -emailChangeOTPExpiry -emailChangeOTPAttempts';
+
+const generateOtp = () => crypto.randomInt(100000, 1000000).toString();
+
+const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;'
+}[character]));
+
+const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 const buildEmailChangeText = (username, otp) => `Hi ${username || 'there'},
 
@@ -228,13 +333,15 @@ const register = async (req, res) => {
             }
         }
 
-        res.status(500).json({
-            message: 'Registration failed'
+        const emailFailure = /email service is not configured|outbound smtp is blocked|brevo|resend/i.test(error.message || '');
+
+        res.status(emailFailure ? 503 : 500).json({
+            message: emailFailure
+                ? 'Email service is temporarily unavailable. Please try again later.'
+                : 'Registration failed'
         });
     }
 };
-
-
 // 2. VERIFY OTP
 const verifyOTP = async (req, res) => {
     try {
